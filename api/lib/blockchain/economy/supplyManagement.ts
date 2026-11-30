@@ -35,7 +35,7 @@ interface BurnEvent {
 /**
  * Manages CypherCoin supply with Bitcoin-style emission schedule
  */
-class SupplyManager {
+export class SupplyManager {
   private readonly maxSupply: bigint;
   private currentSupply: bigint;
   private emissionSchedule: SupplySchedule[];

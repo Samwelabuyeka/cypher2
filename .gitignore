@@ -8,3 +8,8 @@ MEMORY.md
 *.db
 *.db-shm
 *.db-wal
+mt5/wineprefix/
+mt5/installers/
+mt5/logs/
+mt5/tester/
+

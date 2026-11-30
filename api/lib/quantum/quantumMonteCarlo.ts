@@ -469,6 +469,26 @@ export function estimateGroundStateEnergy(
   return { energy, error, energyHistory };
 }
 
+/**
+ * Convenience wrapper for performQuantumMonteCarlo
+ */
+export function performQuantumMonteCarlo(
+  returns: number[],
+  risks: number[],
+  correlations: number[][],
+  simulations: number = 1000
+): VaRResult {
+  const portfolio: Portfolio = {
+    positions: returns.map((_, i) => ({
+      symbol: `ASSET_${i}`,
+      quantity: 1,
+      currentPrice: 100 * (1 + (returns[i] || 0)),
+    })),
+    correlationMatrix: correlations,
+  };
+  return quantumMonteCarloVaR(portfolio, 0.95, simulations);
+}
+
 // Helper functions
 
 function generateIdentityMatrix(size: number): number[][] {

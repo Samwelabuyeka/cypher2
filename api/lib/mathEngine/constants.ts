@@ -161,3 +161,14 @@ export function calculatePhi(n: number, psi: number, lambda: number): number {
   
   return psiSquared * lambdaFactor;
 }
+
+// Greek letter convenience exports for master strategy orchestration
+export const Ψ = (n: number, alpha: number = 0.1, t: number = 1): number =>
+  calculatePsi(Math.min(Math.max(0, Math.floor(n / 50)), DEFAULT_MAX_RECURSION_DEPTH), alpha, t);
+
+export const Ω = (timestamp: number = Date.now(), m: number = 1): number =>
+  calculateOmega(m, [{ time: 1, impact: 1 + (timestamp % 1000) / 10000 }], DEFAULT_DECAY_RATE);
+
+export const Λ = calculateLambda(4, 3, 0.3);
+export const Ξ = calculateXi(PHI, 1.0, Λ);
+export const Φ = calculatePhi(3, PHI, Λ);

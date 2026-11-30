@@ -1,7 +1,7 @@
 import { ActionOptions } from "gadget-server";
-import { TokenomicsEngine } from "../lib/blockchain/tokenomicsEngine";
-import { CirculationEngine } from "../lib/blockchain/circulationEngine";
-import { SupplyManager } from "../lib/blockchain/supplyManager";
+import { TokenomicsEngine } from "../lib/blockchain/economy/tokenomics";
+import { CirculationEngine } from "../lib/blockchain/economy/circulation";
+import { SupplyManager } from "../lib/blockchain/economy/supplyManagement";
 
 export const run: ActionRun = async ({ params, logger, api }) => {
   try {

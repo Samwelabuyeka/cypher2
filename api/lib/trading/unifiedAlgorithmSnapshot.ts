@@ -17,8 +17,10 @@ import { historicalVaR, parametricVaR, monteCarloVaR } from "../risk/valueAtRisk
 import { maximizeSharpeRatio } from "../portfolio/modernPortfolioTheory";
 import { calculateRiskScore } from "../calculations/riskMetrics";
 import { calculateMomentum } from "../calculations/quantitativeModels";
-import { readdirSync, readFileSync } from "fs";
-import { join } from "path";
+import { runFullLibPipeline, CONNECTED_LIB_MODULES, type FullLibAnalysisOutput } from "./fullLibConnector";
+import { readdirSync, readFileSync, existsSync } from "fs";
+import { join, dirname } from "path";
+import { fileURLToPath } from "url";
 
 export interface UnifiedAlgorithmSnapshot {
   strategyVotes: Record<string, "buy" | "sell" | "hold">;
@@ -34,14 +36,19 @@ export interface UnifiedAlgorithmSnapshot {
     optimizedSharpe: number;
     arbitrageCount: number;
   };
+  fullLibPipeline: FullLibAnalysisOutput;
   projectCoverage: {
     totalAlgorithmExports: number;
     totalLibFilesScanned: number;
+    connectedLibModules: number;
   };
 }
 
-function scanProjectAlgorithms(): { totalAlgorithmExports: number; totalLibFilesScanned: number } {
-  const base = join(process.cwd(), "api", "lib");
+function scanProjectAlgorithms(): { totalAlgorithmExports: number; totalLibFilesScanned: number; connectedLibModules: number } {
+  const __dirname = dirname(fileURLToPath(import.meta.url));
+  const candidateBase1 = join(process.cwd(), "api", "lib");
+  const candidateBase2 = join(__dirname, "..");
+  const base = existsSync(candidateBase1) ? candidateBase1 : candidateBase2;
   const stack = [base];
   const files: string[] = [];
 
@@ -57,13 +64,14 @@ function scanProjectAlgorithms(): { totalAlgorithmExports: number; totalLibFiles
   let exportCount = 0;
   for (const f of files) {
     const src = readFileSync(f, "utf8");
-    const matches = src.match(/export function\s+\w+/g);
+    const matches = src.match(/export\s+(?:async\s+)?(?:function|class|const)\s+\w+/g);
     exportCount += matches ? matches.length : 0;
   }
 
   return {
     totalAlgorithmExports: exportCount,
     totalLibFilesScanned: files.length,
+    connectedLibModules: CONNECTED_LIB_MODULES.length,
   };
 }
 
@@ -175,9 +183,17 @@ export function buildUnifiedAlgorithmSnapshot(
     accountSize: 10000,
   });
   const coverage = scanProjectAlgorithms();
+  const fullLibPipeline = runFullLibPipeline(symbol, marketData);
 
   return {
-    strategyVotes,
+    strategyVotes: {
+      ...strategyVotes,
+      fullLibComposite: fullLibPipeline.compositeSignal.action.toLowerCase() as "buy" | "sell" | "hold",
+      multiAgentSwarm: fullLibPipeline.multiAgentSwarm.consensusDirection,
+      kalmanFilter: fullLibPipeline.aiModels.kalmanTrend === "bullish" ? "buy" : fullLibPipeline.aiModels.kalmanTrend === "bearish" ? "sell" : "hold",
+      supertrend: fullLibPipeline.advancedIndicators.supertrendDirection === "up" ? "buy" : "sell",
+      reinforcementLearning: fullLibPipeline.aiModels.rlAction,
+    },
     indicators: {
       rsi: rsi[rsi.length - 1] ?? 50,
       macd: macd.macd[macd.macd.length - 1] ?? 0,
@@ -196,6 +212,15 @@ export function buildUnifiedAlgorithmSnapshot(
       optimizedSharpeMPT: sharpeOpt.objectiveValue,
       momentumRoc: momentum.rateOfChange,
       riskScore,
+      kalmanPrice: fullLibPipeline.aiModels.kalmanEstimate,
+      dema20: fullLibPipeline.advancedIndicators.dema20,
+      tema20: fullLibPipeline.advancedIndicators.tema20,
+      cci20: fullLibPipeline.advancedIndicators.cci20,
+      mfi14: fullLibPipeline.advancedIndicators.mfi14,
+      cmf20: fullLibPipeline.advancedIndicators.chaikinMoneyFlow20,
+      hurstExponent: fullLibPipeline.quantAndMathEngine.hurstExponent,
+      omegaRatio: fullLibPipeline.quantAndMathEngine.omegaRatio,
+      kellyFraction: fullLibPipeline.optionsAndRisk.kellyFraction,
     },
     upstream: {
       freqtradeAction: ft.action,
@@ -208,6 +233,7 @@ export function buildUnifiedAlgorithmSnapshot(
       optimizedSharpe: optimized.sharpe,
       arbitrageCount: arbs.length,
     },
+    fullLibPipeline,
     projectCoverage: coverage,
   };
 }

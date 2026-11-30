@@ -373,3 +373,12 @@ export const calculateMarketEntropy = (probabilities: number[]): number => {
   
   return entropy;
 };
+
+export const calculateEntropy = (values: number[]): number => {
+  if (!values || values.length === 0) return 0;
+  const absVals = values.map((v) => Math.abs(v));
+  const total = absVals.reduce((a, b) => a + b, 0);
+  if (total === 0) return 0;
+  const probs = absVals.map((v) => v / total);
+  return calculateMarketEntropy(probs);
+};

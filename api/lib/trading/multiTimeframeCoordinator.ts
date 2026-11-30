@@ -148,6 +148,10 @@ export class ScalpingBot implements Strategy {
   public readonly priority = 1; // Lowest priority
   public readonly capitalAllocation = 0.20; // 20% of capital
 
+  async analyze(data: MarketData[]): Promise<Signal> {
+    return this.analyzeMarket(data);
+  }
+
   /**
    * Analyze market data and generate trading signal
    * Uses EMA crossovers and volume spikes for quick scalps
@@ -224,6 +228,10 @@ export class DayTradingBot implements Strategy {
   public readonly priority = 2;
   public readonly capitalAllocation = 0.30; // 30% of capital
 
+  async analyze(data: MarketData[]): Promise<Signal> {
+    return this.analyzeMarket(data);
+  }
+
   /**
    * Analyze market for intraday swings
    * Uses trend following with RSI confirmation
@@ -297,6 +305,10 @@ export class SwingTradingBot implements Strategy {
   public readonly timeframe = '4h';
   public readonly priority = 3;
   public readonly capitalAllocation = 0.40; // 40% of capital
+
+  async analyze(data: MarketData[]): Promise<Signal> {
+    return this.analyzeMarket(data);
+  }
 
   /**
    * Analyze market for swing trading opportunities
@@ -373,6 +385,10 @@ export class PositionTradingBot implements Strategy {
   public readonly timeframe = '1w';
   public readonly priority = 4; // Highest priority
   public readonly capitalAllocation = 0.10; // 10% of capital
+
+  async analyze(data: MarketData[]): Promise<Signal> {
+    return this.analyzeMarket(data);
+  }
 
   /**
    * Analyze market for long-term position trades

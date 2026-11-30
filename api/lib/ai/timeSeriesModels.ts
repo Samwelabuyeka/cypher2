@@ -635,7 +635,7 @@ export class KalmanFilter {
     this.P = matrixAdd(FPFt, this.Q);
   }
   
-  update(measurement: number): void {
+  update(measurement: number): Matrix {
     const z = [[measurement]];
     
     // Innovation: y = z - H * x
@@ -661,6 +661,7 @@ export class KalmanFilter {
     const I = matrixIdentity(this.P.length);
     const IminusKH = matrixSubtract(I, KH);
     this.P = matrixMultiply(IminusKH, this.P);
+    return this.x;
   }
   
   filter(observations: number[]): number[] {

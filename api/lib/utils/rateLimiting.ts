@@ -422,7 +422,7 @@ export class RateLimiter {
 
   constructor(private config: RateLimitConfig) {
     this.store = new MemoryStore();
-    this.algorithms = new Map([
+    this.algorithms = new Map<RateLimitAlgorithm, any>([
       [RateLimitAlgorithm.FIXED_WINDOW, new FixedWindowCounter(this.store)],
       [RateLimitAlgorithm.SLIDING_WINDOW_LOG, new SlidingWindowLog(this.store)],
       [RateLimitAlgorithm.SLIDING_WINDOW_COUNTER, new SlidingWindowCounter(this.store)],

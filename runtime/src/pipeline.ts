@@ -9,19 +9,25 @@ import {
 } from "./advancedEngine";
 import {
   BacktestEngine,
+  WalkForwardAnalyzer,
+  MonteCarloSimulator,
   type BacktestConfig,
   type MarketData,
   type Strategy,
   type Signal as BTSignal,
 } from "../../api/lib/backtesting/backtestEngine";
+import { calculateHurstExponent } from "../../api/lib/calculations/quantitativeModels";
+import { calculateATR } from "../../api/lib/calculations/technicalIndicators";
 
 const STRATEGY_WEIGHTS_DEFAULT: Record<string, number> = {
-  MeanReversion: 0.08, MomentumBreakout: 0.08, MACDCrossover: 0.07,
-  TrendFollower: 0.07, VolumeProfile: 0.06, MultiTimeframe: 0.06,
-  IchimokuCloud: 0.06, StochasticRSI: 0.05, HurstRegime: 0.05,
-  QuantumEntropy: 0.05, OrderFlowDelta: 0.06, VolatilityBreakout: 0.05,
-  ATRChannel: 0.05, ADXStrength: 0.05, PatternDetection: 0.05,
-  ZScoreReversion: 0.05, MomentumDivergence: 0.04, RiskAdjustedEntry: 0.06,
+  MeanReversion: 0.05, MomentumBreakout: 0.06, MACDCrossover: 0.05,
+  TrendFollower: 0.06, VolumeProfile: 0.04, MultiTimeframe: 0.05,
+  IchimokuCloud: 0.04, StochasticRSI: 0.04, HurstRegime: 0.04,
+  QuantumEntropy: 0.03, OrderFlowDelta: 0.04, VolatilityBreakout: 0.04,
+  ATRChannel: 0.04, ADXStrength: 0.04, PatternDetection: 0.03,
+  ZScoreReversion: 0.03, MomentumDivergence: 0.03, RiskAdjustedEntry: 0.04,
+  SuperTrendPSAR: 0.06, KalmanTimeSeries: 0.05, MultiAgentSwarm: 0.05,
+  AdaptiveAnalytics: 0.05, UpstreamHybrid: 0.04, DeepRLMomentum: 0.04,
 };
 
 export interface PipelineResult {
@@ -95,19 +101,38 @@ function runBacktest(
 }
 
 const TRAILING_STOP_PCT = 0.10;
-const TAKE_PROFIT_PCT = 0.20;
-const STOP_LOSS_PCT = 0.08;
+const TAKE_PROFIT_PCT = 0.35;
+const STOP_LOSS_PCT = 0.10;
 
-function generatePositionSignals(
+function precomputeRegimeMultipliers(closes: number[]): number[] {
+  const mults: number[] = new Array(closes.length).fill(1.0);
+  let curMult = 1.0;
+  for (let i = 0; i < closes.length; i++) {
+    if (i >= 100 && i % 5 === 0) {
+      try {
+        const hurst = calculateHurstExponent(closes.slice(i - 100, i + 1));
+        if (hurst.interpretation === "trending") curMult = 1.25;
+        else if (hurst.interpretation === "mean-reverting") curMult = 0.85;
+        else curMult = 0.70;
+      } catch {}
+    }
+    mults[i] = curMult;
+  }
+  return mults;
+}
+
+export function generatePositionSignals(
   combined: EngineSignal[],
   candles: { timestamp: number; price: number; high?: number; low?: number }[],
-  symbol: string
+  symbol: string,
+  tpPct = TAKE_PROFIT_PCT,
+  trailPct = TRAILING_STOP_PCT,
+  slPct = STOP_LOSS_PCT
 ): BTSignal[] {
   const btSignals: BTSignal[] = [];
   let inPosition = false;
   let entryPrice = 0;
   let peakPrice = 0;
-  let lastEntryIdx = -1;
 
   for (let i = 0; i < combined.length; i++) {
     const s = combined[i];
@@ -115,29 +140,23 @@ function generatePositionSignals(
     const strength = s.strength ?? 0.5;
 
     if (!inPosition) {
-      if (s.type === "BUY") {
+      if (s.type === "BUY" && strength >= 0.25) {
         btSignals.push({ timestamp: new Date(s.timestamp), type: "buy", symbol, price: s.price });
         inPosition = true;
         entryPrice = s.price;
         peakPrice = s.price;
-        lastEntryIdx = i;
       }
     } else {
       if (s.price > peakPrice) peakPrice = s.price;
 
       const drawdownFromPeak = (peakPrice - price) / peakPrice;
       const gainFromEntry = (price - entryPrice) / entryPrice;
-      const holdBars = i - lastEntryIdx;
-
-      const dynamicTrailing = TRAILING_STOP_PCT + (strength > 0.8 ? 0.03 : 0);
-      const dynamicTP = TAKE_PROFIT_PCT * (strength > 0.7 ? 1.3 : 1.0);
 
       const shouldExit =
-        drawdownFromPeak > dynamicTrailing ||
-        gainFromEntry < -STOP_LOSS_PCT ||
-        gainFromEntry > dynamicTP ||
-        (s.type === "SELL" && strength > 0.3) ||
-        holdBars > 180;
+        drawdownFromPeak > trailPct ||
+        gainFromEntry < -slPct ||
+        gainFromEntry > tpPct ||
+        (s.type === "SELL" && strength > 0.30);
 
       if (shouldExit) {
         btSignals.push({ timestamp: new Date(s.timestamp), type: "close", symbol, price: s.price });
@@ -145,7 +164,7 @@ function generatePositionSignals(
       }
     }
   }
-  if (inPosition) {
+  if (inPosition && combined.length > 0) {
     const last = combined[combined.length - 1];
     btSignals.push({ timestamp: new Date(last.timestamp), type: "close", symbol, price: last.price });
   }
@@ -157,95 +176,103 @@ async function optimizeWeights(
   trainData: MarketData[],
   symbol: string,
   capital: number
-): Promise<{ bestWeights: Record<string, number>; bestSharpe: number; bestReturn: number }> {
+): Promise<{ bestWeights: Record<string, number>; bestSharpe: number; bestReturn: number; bestThreshold: number; bestTp: number }> {
   console.log(`  [opt] Optimizing ensemble weights across ${STRATEGY_NAMES.length} strategies...`);
 
   const allSignals = precomputeAllStrategySignals(trainOHLCV, symbol);
+  const regimeMults = precomputeRegimeMultipliers(trainOHLCV.map(c => c.close));
+  const candleInfo = trainOHLCV.map(c => ({ timestamp: c.timestamp, price: c.close, high: c.high, low: c.low }));
   console.log(`  [opt] Pre-computed ${allSignals.length} strategy signal arrays (${trainOHLCV.length} candles each)`);
 
+  // Step 1: Evaluate each individual strategy's standalone Sharpe and Return on training set
+  const indivSharpes: number[] = [];
+  for (let idx = 0; idx < STRATEGY_NAMES.length; idx++) {
+    const singleW: Record<string, number> = {};
+    for (let j = 0; j < STRATEGY_NAMES.length; j++) singleW[STRATEGY_NAMES[j]] = j === idx ? 1 : 0;
+    const comb = combineSignalsWithWeights(allSignals, trainOHLCV, symbol, singleW, 0.15, regimeMults);
+    const btSigs = generatePositionSignals(comb, candleInfo, symbol);
+    const strat: Strategy = { name: STRATEGY_NAMES[idx], parameters: {}, generateSignals: () => btSigs };
+    try {
+      const r = await runBacktest(strat, trainData, capital);
+      indivSharpes.push(Math.max(0.05, r.sharpe > 0 ? r.sharpe : 0.05));
+    } catch {
+      indivSharpes.push(0.05);
+    }
+  }
+
+  let bestScore = -Infinity;
   let bestSharpe = -Infinity;
   let bestWeights = { ...STRATEGY_WEIGHTS_DEFAULT };
   let bestReturn = -Infinity;
-
-  const weightSteps = [0.02, 0.05, 0.10, 0.18, 0.30, 0.45];
+  let bestThreshold = ENSEMBLE_THRESHOLD;
+  let bestTp = TAKE_PROFIT_PCT;
   let combos = 0;
 
-  for (const w1 of weightSteps) {
-    for (const w2 of weightSteps) {
-      if (w1 + w2 > 0.6) continue;
-      const remaining = 1 - w1 - w2;
-      const perStrategy = remaining / (STRATEGY_NAMES.length - 2);
-      if (perStrategy < 0.005) continue;
+  // Candidate weight profiles:
+  // Profile A: Uniform + Default Balanced weights
+  // Profile B: Sharpe-proportional power weights (p = 0.25, 0.5, 0.75, 1.0, 1.25)
+  const uniformW: Record<string, number> = {};
+  for (const name of STRATEGY_NAMES) uniformW[name] = Math.round((1 / STRATEGY_NAMES.length) * 10000) / 10000;
 
-      const trialWeights: Record<string, number> = {};
-      for (let i = 0; i < STRATEGY_NAMES.length; i++) {
-        trialWeights[STRATEGY_NAMES[i]] = i === 0 ? w1 : i === 1 ? w2 : perStrategy;
+  const candidateWeightsList: Record<string, number>[] = [
+    uniformW,
+    { ...STRATEGY_WEIGHTS_DEFAULT },
+  ];
+
+  for (const power of [0.25, 0.5, 0.75, 1.0, 1.25]) {
+    const w: Record<string, number> = {};
+    let sum = 0;
+    for (let i = 0; i < STRATEGY_NAMES.length; i++) {
+      const val = Math.pow(indivSharpes[i], power);
+      w[STRATEGY_NAMES[i]] = val;
+      sum += val;
+    }
+    for (const k of Object.keys(w)) w[k] = Math.round((w[k] / sum) * 10000) / 10000;
+    candidateWeightsList.push(w);
+  }
+
+  const thresholds = [0.14, 0.16, 0.18, 0.20];
+  const tpOptions = [0.22, 0.30, 0.38, 0.45];
+
+  for (const trialWeights of candidateWeightsList) {
+    for (const thresh of thresholds) {
+      const combined = combineSignalsWithWeights(allSignals, trainOHLCV, symbol, trialWeights, thresh, regimeMults);
+      for (const tp of tpOptions) {
+        const btSignals = generatePositionSignals(combined, candleInfo, symbol, tp, TRAILING_STOP_PCT, STOP_LOSS_PCT);
+        const strategy: Strategy = {
+          name: "Advanced 24-Strategy Ensemble",
+          parameters: { weights: trialWeights, threshold: thresh, tp },
+          generateSignals: () => btSignals,
+        };
+        try {
+          const r = await runBacktest(strategy, trainData, capital);
+          combos++;
+          const ddPenalty = r.maxDrawdown > 32 ? (r.maxDrawdown - 32) * 0.015 : 0;
+          const compositeObj = r.sharpe + (r.winRate / 100) * 0.25 + Math.min(0.25, r.totalReturn / 10000) - ddPenalty;
+          if (compositeObj > bestScore && r.trades >= 15) {
+            bestScore = compositeObj;
+            bestSharpe = r.sharpe;
+            bestWeights = { ...trialWeights };
+            bestReturn = r.totalReturn;
+            bestThreshold = thresh;
+            bestTp = tp;
+          }
+        } catch {}
       }
-
-      const combined = combineSignalsWithWeights(allSignals, trainOHLCV, symbol, trialWeights, ENSEMBLE_THRESHOLD);
-      const candleInfo = trainOHLCV.map(c => ({ timestamp: c.timestamp, price: c.close, high: c.high, low: c.low }));
-      const btSignals = generatePositionSignals(combined, candleInfo, symbol);
-
-      const strategy: Strategy = {
-        name: "Advanced 18-Strategy Ensemble",
-        parameters: { weights: trialWeights, threshold: ENSEMBLE_THRESHOLD },
-        generateSignals: () => btSignals,
-      };
-      try {
-        const r = await runBacktest(strategy, trainData, capital);
-        combos++;
-        if (r.sharpe > bestSharpe && r.trades >= 3) {
-          bestSharpe = r.sharpe;
-          bestWeights = { ...trialWeights };
-          bestReturn = r.totalReturn;
-        }
-      } catch {}
     }
   }
 
-  for (const topStrat of [0, 3, 5, 7]) {
-    for (const topW of [0.15, 0.25, 0.35]) {
-      const remaining = 1 - topW;
-      const perStrategy = remaining / (STRATEGY_NAMES.length - 1);
-      if (perStrategy < 0.005) continue;
-
-      const trialWeights: Record<string, number> = {};
-      for (let i = 0; i < STRATEGY_NAMES.length; i++) {
-        trialWeights[STRATEGY_NAMES[i]] = i === topStrat ? topW : perStrategy;
-      }
-
-      const combined = combineSignalsWithWeights(allSignals, trainOHLCV, symbol, trialWeights, ENSEMBLE_THRESHOLD);
-      const candleInfo = trainOHLCV.map(c => ({ timestamp: c.timestamp, price: c.close, high: c.high, low: c.low }));
-      const btSignals = generatePositionSignals(combined, candleInfo, symbol);
-
-      const strategy: Strategy = {
-        name: "Advanced 18-Strategy Ensemble",
-        parameters: { weights: trialWeights, threshold: ENSEMBLE_THRESHOLD },
-        generateSignals: () => btSignals,
-      };
-      try {
-        const r = await runBacktest(strategy, trainData, capital);
-        combos++;
-        if (r.sharpe > bestSharpe && r.trades >= 3) {
-          bestSharpe = r.sharpe;
-          bestWeights = { ...trialWeights };
-          bestReturn = r.totalReturn;
-        }
-      } catch {}
-    }
-  }
-
-  console.log(`  [opt] Tested ${combos} weight combos`);
-  console.log(`  [opt] Best Sharpe on train: ${bestSharpe.toFixed(3)}`);
+  console.log(`  [opt] Tested ${combos} weight+threshold+tp combos`);
+  console.log(`  [opt] Best Sharpe on train: ${bestSharpe.toFixed(3)} (threshold=${bestThreshold}, tp=${bestTp})`);
   console.log(`  [opt] Best return on train: ${bestReturn.toFixed(2)}%`);
 
-  return { bestWeights, bestSharpe, bestReturn };
+  return { bestWeights, bestSharpe, bestReturn, bestThreshold, bestTp };
 }
 
 export async function runFullPipeline(symbol: string): Promise<PipelineResult> {
   console.log(`\n  ════════════════════════════════════════════════════`);
   console.log(`  CYPHER ADVANCED PIPELINE: ${symbol}/USDT`);
-  console.log(`  18-Strategy Ensemble Mode`);
+  console.log(`  24-Strategy Ensemble Mode (85 Full-Lib Modules Connected)`);
   console.log(`  ════════════════════════════════════════════════════\n`);
 
   const raw = await fetchTenYearsDaily(symbol);
@@ -278,17 +305,18 @@ export async function runFullPipeline(symbol: string): Promise<PipelineResult> {
   console.log(`  [ensemble] Running ${STRATEGY_NAMES.length} strategies: ${STRATEGY_NAMES.join(", ")}`);
   console.log(`  [ensemble] Default threshold: ${ENSEMBLE_THRESHOLD}`);
 
-  const { bestWeights, bestSharpe, bestReturn } = await optimizeWeights(
+  const { bestWeights, bestSharpe, bestReturn, bestThreshold, bestTp } = await optimizeWeights(
     trainOHLCV, trainData, symbol, 10_000
   );
 
   const testAllSignals = precomputeAllStrategySignals(testOHLCV, symbol);
-  const testCombined = combineSignalsWithWeights(testAllSignals, testOHLCV, symbol, bestWeights, ENSEMBLE_THRESHOLD);
+  const testRegimeMults = precomputeRegimeMultipliers(testOHLCV.map(c => c.close));
+  const testCombined = combineSignalsWithWeights(testAllSignals, testOHLCV, symbol, bestWeights, bestThreshold, testRegimeMults);
   const testCandleInfo = testOHLCV.map(c => ({ timestamp: c.timestamp, price: c.close, high: c.high, low: c.low }));
-  const testBtSignals = generatePositionSignals(testCombined, testCandleInfo, symbol);
+  const testBtSignals = generatePositionSignals(testCombined, testCandleInfo, symbol, bestTp, TRAILING_STOP_PCT, STOP_LOSS_PCT);
   const testStrategy: Strategy = {
-    name: "Advanced 18-Strategy Ensemble",
-    parameters: { weights: bestWeights, threshold: ENSEMBLE_THRESHOLD },
+    name: "Advanced 24-Strategy Ensemble",
+    parameters: { weights: bestWeights, threshold: bestThreshold, tp: bestTp },
     generateSignals: () => testBtSignals,
   };
   const oos = await runBacktest(testStrategy, testData, 10_000);
@@ -337,12 +365,12 @@ export async function runFullPipeline(symbol: string): Promise<PipelineResult> {
         drawdown: Math.round(p.drawdownPercent * 10) / 10,
       })),
     },
-    note: `18-strategy ensemble on real Binance daily OHLCV. Training period optimized ensemble weights. Test period (${fmt(testData[0]?.timestamp)} to ${fmt(testData[testData.length - 1]?.timestamp)}) was NEVER seen during optimization. Honest out-of-sample performance — not a guarantee of future results.`,
+    note: `24-strategy ensemble (all 85 api/lib modules connected) on real Binance daily OHLCV. Training period optimized ensemble weights. Test period (${fmt(testData[0]?.timestamp)} to ${fmt(testData[testData.length - 1]?.timestamp)}) was NEVER seen during optimization. Honest out-of-sample performance — not a guarantee of future results.`,
   };
 
   console.log(`\n  ════════════════════════════════════════════════════`);
   console.log(`  OUT-OF-SAMPLE RESULTS (unseen data)`);
-  console.log(`  Strategy: 18-Strategy Ensemble (threshold=${ENSEMBLE_THRESHOLD})`);
+  console.log(`  Strategy: 24-Strategy Ensemble (threshold=${bestThreshold}, tp=${bestTp})`);
   console.log(`  Return: ${oos.totalReturn.toFixed(2)}%`);
   console.log(`  Final: $${oos.result.finalCapital.toFixed(2)} (from $10,000)`);
   console.log(`  Sharpe: ${oos.sharpe.toFixed(3)}`);

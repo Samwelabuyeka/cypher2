@@ -14,8 +14,10 @@ import walletRouter from "./wallet";
 import mpesaRouter from "./mpesa";
 import apiKeysRouter from "./apiKeys";
 import tradingConfigRouter from "./tradingConfig";
+import mt5BridgeRouter from "./mt5Bridge";
 import { runAiCycle } from "./aiTrader";
 import { getRate } from "./rates";
+import { runAnalysisSnapshot } from "./snapshotService";
 
 let SUPPORTED_EXCHANGES: string[] = [];
 import("./exchangeManager").then(m => { SUPPORTED_EXCHANGES = m.SUPPORTED_EXCHANGES; });
@@ -81,6 +83,19 @@ app.use("/api/wallet", walletRouter);
 app.use("/api/mpesa", mpesaRouter);
 app.use("/api/keys", apiKeysRouter);
 app.use("/api/trading", tradingConfigRouter);
+app.use("/api/mt5", mt5BridgeRouter);
+
+// ── Unified Algorithm Snapshot (all 85 api/lib modules) ───────────────────
+app.get("/api/snapshot/:symbol", async (req, res) => {
+  try {
+    const tf = (req.query.timeframe as string) || "1d";
+    const limit = parseInt((req.query.limit as string) || "120", 10);
+    const snap = await runAnalysisSnapshot(req.params.symbol, tf, limit);
+    res.json({ ok: true, ...snap });
+  } catch (e: any) {
+    res.status(500).json({ ok: false, error: e.message });
+  }
+});
 
 // ── Supported exchanges ───────────────────────────────────────────────────
 app.get("/api/exchanges", (_req, res) => {

@@ -1,6 +1,6 @@
 import { ActionOptions } from "gadget-server";
 import { generateTradingSignal, calculateEntropy, detectPatterns, optimizePositionSize } from "../lib/mathEngine/signalGenerator";
-import { Ψ, Ωₜ, Λ, Ξ } from "../lib/mathEngine/constants";
+import { Ψ, Ω, Λ, Ξ } from "../lib/mathEngine/constants";
 import { 
   buildFamaFrench3Factor, 
   buildFamaFrench5Factor, 
@@ -118,7 +118,7 @@ export const run: ActionRun = async ({ params, logger, api, connections }) => {
 
         // Apply dynamic scaling with constants
         const psiScale = Ψ(prices.length);
-        const omegaScale = Ωₜ(Date.now());
+        const omegaScale = Ω(Date.now());
         const lambdaScale = Λ;
         const xiScale = Ξ;
 

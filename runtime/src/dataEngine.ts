@@ -27,13 +27,60 @@ function getCacheFile(symbol: string): string {
   return join(DATA_DIR, `${symbol.toLowerCase()}-usdt-1d-10yr.json`);
 }
 
-export async function fetchTenYearsDaily(symbol: string, retries = 2): Promise<Candle[]> {
+export async function fetchTenYearsDaily(symbol: string, retries = 1): Promise<Candle[]> {
   const cacheFile = getCacheFile(symbol);
   if (existsSync(cacheFile)) {
     console.log(`  [data] Loading cached ${symbol} daily data`);
     const cached: Candle[] = JSON.parse(readFileSync(cacheFile, "utf-8"));
     if (cached.length > 100) return cached;
   }
+
+  // Try Binance Vision public archive API first (works globally without geo-blocking)
+  try {
+    console.log(`  [data] Fetching daily ${symbol}/USDT from data-api.binance.vision...`);
+    const now = Date.now();
+    const start = now - 10 * 365 * MS_PER_DAY;
+    const all: Candle[] = [];
+    let cursor = start;
+    while (cursor < now) {
+      const url = `https://data-api.binance.vision/api/v3/klines?symbol=${encodeURIComponent(
+        symbol.toUpperCase() + "USDT"
+      )}&interval=1d&startTime=${cursor}&limit=1000`;
+      const resp = await fetch(url);
+      if (!resp.ok) break;
+      const rows: any[] = (await resp.json()) as any[];
+      if (!Array.isArray(rows) || rows.length === 0) break;
+      for (const r of rows) {
+        all.push({
+          timestamp: Number(r[0]),
+          open: Number(r[1]),
+          high: Number(r[2]),
+          low: Number(r[3]),
+          close: Number(r[4]),
+          volume: Number(r[5]),
+        });
+      }
+      cursor = Number(rows[rows.length - 1][0]) + MS_PER_DAY;
+      if (rows.length < 1000) break;
+    }
+    const seen = new Set<number>();
+    const deduped = all
+      .filter((c) => {
+        if (seen.has(c.timestamp)) return false;
+        seen.add(c.timestamp);
+        return true;
+      })
+      .sort((a, b) => a.timestamp - b.timestamp);
+    if (deduped.length > 200) {
+      mkdirSync(DATA_DIR, { recursive: true });
+      writeFileSync(cacheFile, JSON.stringify(deduped));
+      console.log(`  [data] Saved ${deduped.length} candles for ${symbol} (Binance Vision)`);
+      return deduped;
+    }
+  } catch (err: any) {
+    console.log(`  [data] Binance Vision fallback notice for ${symbol}: ${err.message}`);
+  }
+
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
       console.log(`  [data] Fetching daily ${symbol}/USDT from Binance${attempt > 0 ? ` (attempt ${attempt + 1})` : ""}...`);

@@ -407,35 +407,39 @@ export function SuperTrend(data: OHLCVData[], period: number = 10, multiplier: n
 
   const atr = ATR(data, period);
   const result: number[] = [];
-  let upperBand: number;
-  let lowerBand: number;
-  let superTrend = 0;
+  let prevUpper = 0;
+  let prevLower = 0;
   let isUptrend = true;
 
   for (let i = 0; i < atr.length; i++) {
     const idx = i + period - 1;
     const hl2 = (data[idx].high + data[idx].low) / 2;
 
-    upperBand = hl2 + multiplier * atr[i];
-    lowerBand = hl2 - multiplier * atr[i];
+    let basicUpper = hl2 + multiplier * atr[i];
+    let basicLower = hl2 - multiplier * atr[i];
+
+    const finalUpper =
+      i === 0 || basicUpper < prevUpper || data[idx - 1].close > prevUpper
+        ? basicUpper
+        : prevUpper;
+    const finalLower =
+      i === 0 || basicLower > prevLower || data[idx - 1].close < prevLower
+        ? basicLower
+        : prevLower;
 
     if (i > 0) {
-      if (upperBand < result[i - 1] || data[idx - 1].close > result[i - 1]) {
-        upperBand = Math.min(upperBand, result[i - 1]);
+      if (isUptrend && data[idx].close < finalLower) {
+        isUptrend = false;
+      } else if (!isUptrend && data[idx].close > finalUpper) {
+        isUptrend = true;
       }
-      if (lowerBand > result[i - 1] || data[idx - 1].close < result[i - 1]) {
-        lowerBand = Math.max(lowerBand, result[i - 1]);
-      }
-    }
-
-    if (data[idx].close <= upperBand) {
-      superTrend = upperBand;
-      isUptrend = false;
     } else {
-      superTrend = lowerBand;
-      isUptrend = true;
+      isUptrend = data[idx].close >= hl2;
     }
 
+    const superTrend = isUptrend ? finalLower : finalUpper;
+    prevUpper = finalUpper;
+    prevLower = finalLower;
     result.push(superTrend);
   }
 
@@ -840,4 +844,42 @@ export function VWAP(data: OHLCVData[]): number[] {
 
   return result;
 }
-    
+
+/**
+ * Convenience aggregator calculating core technical indicators for RL and analytics
+ */
+export function calculateTechnicalIndicators(
+  closes: number[],
+  highs: number[],
+  lows: number[],
+  volumes: number[]
+) {
+  const ohlcv: OHLCVData[] = closes.map((close, i) => ({
+    open: closes[Math.max(0, i - 1)] ?? close,
+    high: highs[i] ?? close,
+    low: lows[i] ?? close,
+    close,
+    volume: volumes[i] ?? 0,
+  }));
+  const rsiArr = closes.length >= 15 ? RSI(closes, 14) : closes.map(() => 50);
+  const macdArr = closes.length >= 35 ? MACD(closes, 12, 26, 9) : [];
+  const bbArr = closes.length >= 20 ? BollingerBands(closes, 20, 2) : [];
+  const atrArr = ohlcv.length >= 15 ? ATR(ohlcv, 14) : closes.map(() => 0);
+  const rocArr = closes.length >= 13 ? ROC(closes, 12) : closes.map(() => 0);
+
+  const pad = (arr: number[], fill: number) => {
+    const diff = closes.length - arr.length;
+    return diff > 0 ? [...Array(diff).fill(fill), ...arr] : arr;
+  };
+
+  return {
+    rsi: pad(rsiArr, 50),
+    macd: pad(macdArr.map((m) => m.macd), 0),
+    macdSignal: pad(macdArr.map((m) => m.signal), 0),
+    bollingerUpper: pad(bbArr.map((b) => b.upper), closes[0] ?? 1),
+    bollingerMiddle: pad(bbArr.map((b) => b.middle), closes[0] ?? 1),
+    bollingerLower: pad(bbArr.map((b) => b.lower), closes[0] ?? 0),
+    atr: pad(atrArr, 0),
+    momentum: pad(rocArr, 0),
+  };
+}
