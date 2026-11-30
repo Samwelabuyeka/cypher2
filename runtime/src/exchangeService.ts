@@ -60,6 +60,26 @@ export class MarketDataService {
 
   async fetchOHLCV(symbol: string, timeframe = "1h", limit = 200): Promise<Candle[]> {
     const tf = this.mapTimeframe(timeframe);
+    const cleanSym = symbol.toUpperCase().replace("/USDT", "").replace("/USD", "");
+    try {
+      const url = `https://data-api.binance.vision/api/v3/klines?symbol=${encodeURIComponent(
+        cleanSym + "USDT"
+      )}&interval=${encodeURIComponent(tf)}&limit=${Math.min(limit, 1000)}`;
+      const resp = await fetch(url);
+      if (resp.ok) {
+        const rows: any[] = (await resp.json()) as any[];
+        if (Array.isArray(rows) && rows.length > 0) {
+          return rows.map((r) => ({
+            timestamp: Number(r[0]),
+            open: Number(r[1]),
+            high: Number(r[2]),
+            low: Number(r[3]),
+            close: Number(r[4]),
+            volume: Number(r[5]),
+          }));
+        }
+      }
+    } catch {}
     const raw = await this.exchange.fetchOHLCV(
       this.toCcxtSymbol(symbol),
       tf,
@@ -77,6 +97,23 @@ export class MarketDataService {
   }
 
   async fetchTicker(symbol: string): Promise<Ticker> {
+    const cleanSym = symbol.toUpperCase().replace("/USDT", "").replace("/USD", "");
+    try {
+      const url = `https://data-api.binance.vision/api/v3/ticker/24hr?symbol=${encodeURIComponent(cleanSym + "USDT")}`;
+      const resp = await fetch(url);
+      if (resp.ok) {
+        const d: any = await resp.json();
+        return {
+          symbol: `${cleanSym}/USDT`,
+          bid: Number(d.bidPrice) || Number(d.lastPrice) || 0,
+          ask: Number(d.askPrice) || Number(d.lastPrice) || 0,
+          last: Number(d.lastPrice) || 0,
+          baseVolume: Number(d.volume) || 0,
+          quoteVolume: Number(d.quoteVolume) || 0,
+          timestamp: Number(d.closeTime) || Date.now(),
+        };
+      }
+    } catch {}
     const t = await this.exchange.fetchTicker(this.toCcxtSymbol(symbol));
     return {
       symbol: t.symbol,

@@ -219,6 +219,21 @@ app.get("/api/portfolio/scan", async (_req, res) => {
 });
 
 // ── Full pipeline ──────────────────────────────────────────────────────────
+app.get("/api/pipeline", async (req, res) => {
+  try {
+    const fs = await import("fs");
+    const cachedPath = path.join(__dirname, "../data/pipeline-result.json");
+    if (fs.existsSync(cachedPath) && !req.query.refresh) {
+      const data = JSON.parse(fs.readFileSync(cachedPath, "utf-8"));
+      return res.json({ ok: true, cached: true, data });
+    }
+    const result = await runFullPipeline((req.query.symbol as string) ?? "BTC");
+    res.json({ ok: true, cached: false, data: result });
+  } catch (e: any) {
+    res.status(500).json({ ok: false, error: e.message });
+  }
+});
+
 app.post("/api/pipeline", async (req, res) => {
   try {
     const result = await runFullPipeline(req.body.symbol ?? "BTC");
