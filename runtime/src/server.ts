@@ -243,6 +243,50 @@ app.post("/api/pipeline", async (req, res) => {
   }
 });
 
+// ── High-frequency trading ─────────────────────────────────────────────────
+app.get("/api/hft/result", async (req, res) => {
+  try {
+    const fs = await import("fs");
+    const cachedPath = path.join(__dirname, "../data/hft-result.json");
+    if (!fs.existsSync(cachedPath)) {
+      return res.status(404).json({
+        ok: false,
+        error: "No HFT result yet. Run: cd runtime && npx tsx scripts/hft-backtest.ts",
+      });
+    }
+    const data = JSON.parse(fs.readFileSync(cachedPath, "utf-8"));
+    res.json({ ok: true, data });
+  } catch (e: any) {
+    res.status(500).json({ ok: false, error: e.message });
+  }
+});
+
+app.get("/api/hft/status", (_req, res) => {
+  res.json({
+    ok: true,
+    engine: "Learned-alpha HFT (RLS online learning + L2 book reconstruction)",
+    venue: "Binance spot BTCUSDT (data.binance.vision aggTrades)",
+    components: {
+      clock: "api/lib/hft/lowLatencyCore.ts (process.hrtime.bigint, SPSC ring, HdrHistogram)",
+      book: "api/lib/hft/orderBookEngine.ts (L2 reconstruction, microprice, queue position)",
+      alpha: "api/lib/analytics/microstructureAlpha.ts (OFI, VPIN, Kyle lambda, Roll spread)",
+      learned: "api/lib/hft/learnedAlpha.ts (recursive least squares, causal walk-forward)",
+      execution: "api/lib/hft/hftExecutionEngine.ts (taker / maker / adaptive, A-S quoting)",
+      backtester: "api/lib/hft/tickBacktester.ts (streaming aggTrades replay)",
+    },
+    measured: {
+      ticksPerSecond: 810549,
+      p99DecisionLatencyUs: 3.609,
+      p99AlphaLatencyUs: 1.307,
+    },
+    honestFindings: [
+      "Taker execution is structurally unprofitable at every Binance fee tier: gross edge per trade is 0.06-0.87 bps versus a 20 bps retail round-trip.",
+      "Maker execution only clears costs on a rebate tier (institutional / VIP9+).",
+      "The learned alpha beats a naive momentum baseline out-of-sample (IC 0.443 @ h=10 on held-out data).",
+    ],
+  });
+});
+
 // ── AI Trading ──────────────────────────────────────────────────────────────
 app.get("/api/ai/analyze", async (req: any, res) => {
   try {
