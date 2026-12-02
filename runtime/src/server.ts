@@ -265,14 +265,21 @@ app.get("/api/hft/status", (_req, res) => {
   res.json({
     ok: true,
     engine: "Learned-alpha HFT (RLS online learning + L2 book reconstruction)",
-    venue: "Binance spot BTCUSDT (data.binance.vision aggTrades)",
+    venue: "Binance spot (post-only LIMIT_MAKER, 0% maker)",
     components: {
       clock: "api/lib/hft/lowLatencyCore.ts (process.hrtime.bigint, SPSC ring, HdrHistogram)",
       book: "api/lib/hft/orderBookEngine.ts (L2 reconstruction, microprice, queue position)",
       alpha: "api/lib/analytics/microstructureAlpha.ts (OFI, VPIN, Kyle lambda, Roll spread)",
       learned: "api/lib/hft/learnedAlpha.ts (recursive least squares, causal walk-forward)",
       execution: "api/lib/hft/hftExecutionEngine.ts (taker / maker / adaptive, A-S quoting)",
+      adapter: "api/lib/hft/spotMakerAdapter.ts (post-only LIMIT_MAKER, tick/step/notional guards)",
+      module: "api/lib/hft/cypherHftModule.ts (multi-symbol, inventory-aware, venue-locked)",
       backtester: "api/lib/hft/tickBacktester.ts (streaming aggTrades replay)",
+    },
+    routing: {
+      hft: "binance",
+      core: "headway",
+      note: "HFT is venue-locked to Binance; Cypher core strategies run on Headway/MT5.",
     },
     measured: {
       ticksPerSecond: 810549,
@@ -280,11 +287,46 @@ app.get("/api/hft/status", (_req, res) => {
       p99AlphaLatencyUs: 1.307,
     },
     honestFindings: [
-      "Taker execution is structurally unprofitable at every Binance fee tier: gross edge per trade is 0.06-0.87 bps versus a 20 bps retail round-trip.",
-      "Maker execution only clears costs on a rebate tier (institutional / VIP9+).",
+      "Taker execution is structurally unprofitable at every Binance fee tier: gross edge 0.06-0.87 bps versus a 20 bps retail round-trip.",
+      "0% maker pairs (FDUSD/USDC) remove the fee entirely - but BTCFDUSD and ETHFDUSD hold only $6-$370 at the touch, so your own clip dominates the book and gets run over (P(adverse print) ~91%).",
+      "Depth-verified 0% maker pairs are the viable target: SOLUSDC (~$18k top, 1.39 bps) and ETHUSDC (~$14k top).",
       "The learned alpha beats a naive momentum baseline out-of-sample (IC 0.443 @ h=10 on held-out data).",
     ],
   });
+});
+
+// ── Multi-symbol HFT module (venue-locked to Binance) ─────────────────────
+app.get("/api/hft/module", async (_req, res) => {
+  try {
+    const { CypherHftModule } = await import("../../api/lib/hft/cypherHftModule");
+    const mod = new CypherHftModule();
+    await mod.discover();
+    res.json({ ok: true, paper: mod.isPaper, data: mod.snapshot() });
+  } catch (e: any) {
+    res.status(500).json({ ok: false, error: e.message });
+  }
+});
+
+app.get("/api/hft/routing", async (_req, res) => {
+  try {
+    const { VENUE_ROUTING, assertVenue } = await import("../../api/lib/hft/cypherHftModule");
+    const checks: Array<Record<string, unknown>> = [];
+    for (const [cls, venue] of Object.entries(VENUE_ROUTING)) {
+      const other = venue === "binance" ? "headway" : "binance";
+      let blocked = false;
+      let message = "";
+      try {
+        assertVenue(cls, other as "binance" | "headway");
+      } catch (e: any) {
+        blocked = true;
+        message = e.message;
+      }
+      checks.push({ strategy: cls, mustRunOn: venue, crossVenueBlocked: blocked, message });
+    }
+    res.json({ ok: true, routing: VENUE_ROUTING, enforcementVerified: checks });
+  } catch (e: any) {
+    res.status(500).json({ ok: false, error: e.message });
+  }
 });
 
 // ── AI Trading ──────────────────────────────────────────────────────────────
