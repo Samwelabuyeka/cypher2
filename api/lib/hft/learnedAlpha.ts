@@ -61,6 +61,26 @@ export const DEFAULT_LEARNED_CONFIG: LearnedAlphaConfig = {
   momentumWindows: [20, 60, 300],
 };
 
+/**
+ * Microstructure features supplied by the caller each tick.
+ *
+ * `leadLagBps` is the BTC-perpetual lead-lag signal: the return of the deepest,
+ * fastest-discovering instrument (BTCUSDT perp) over a 100–500 ms window. SOL and
+ * ETH spot quote lag BTC perp by roughly 50–400 ms on sharp moves, so a jump in
+ * BTC perp is a heads-up that our resting SOL/ETH ask is about to be swept. It is
+ * optional because not every symbol has a reference feed.
+ */
+export interface ExogenousFeatures {
+  ofi: number;
+  microEdgeBps: number;
+  persistence: number;
+  signAutocorr: number;
+  vpin: number;
+  kyleLambda: number;
+  /** BTC-perp return over the lead-lag window, in bps. 0 when unavailable. */
+  leadLagBps?: number;
+}
+
 export interface LearnedAlphaSnapshot {
   ticks: number;
   /** Model has seen enough samples to be trusted. */
@@ -122,7 +142,8 @@ export class LearnedAlphaEngine {
   constructor(config: Partial<LearnedAlphaConfig> = {}) {
     this.cfg = { ...DEFAULT_LEARNED_CONFIG, ...config };
     this.horizon = Math.max(1, Math.floor(this.cfg.horizonTicks));
-    this.nFeat = this.cfg.momentumWindows.length + 6;
+    // +6 microstructure features, +1 BTC lead-lag feature.
+    this.nFeat = this.cfg.momentumWindows.length + 7;
     this.k = this.nFeat + 1;
 
     this.fMean = new Float64Array(this.nFeat);
@@ -142,7 +163,16 @@ export class LearnedAlphaEngine {
 
   get featureNames(): string[] {
     const names = this.cfg.momentumWindows.map((w) => `mom${w}`);
-    return [...names, "ofi", "microEdge", "persistence", "signAutocorr", "vpin", "kyleLambda"];
+    return [
+      ...names,
+      "ofi",
+      "microEdge",
+      "persistence",
+      "signAutocorr",
+      "vpin",
+      "kyleLambda",
+      "btcLeadLag",
+    ];
   }
 
   get horizonTicks(): number {
@@ -164,14 +194,7 @@ export class LearnedAlphaEngine {
   onTrade(
     price: number,
     qty: number,
-    extr: {
-      ofi: number;
-      microEdgeBps: number;
-      persistence: number;
-      signAutocorr: number;
-      vpin: number;
-      kyleLambda: number;
-    }
+    extr: ExogenousFeatures
   ): void {
     if (!(price > 0) || !(qty > 0)) return;
 
@@ -198,6 +221,10 @@ export class LearnedAlphaEngine {
     raw[fi++] = extr.signAutocorr;
     raw[fi++] = extr.vpin - 0.5; // centre on a healthy VPIN
     raw[fi++] = extr.kyleLambda;
+    // BTC lead-lag. Kept at its native bps scale and normalised below like the
+    // rest, so the learner decides how much cross-asset lead to trust rather
+    // than us hard-coding a coefficient.
+    raw[fi++] = extr.leadLagBps ?? 0;
 
     // ── 2. normalise to unit scale (EWMA mean/var, winsorised) ─────────────
     if (!this.normInit) {

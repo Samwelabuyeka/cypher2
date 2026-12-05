@@ -67,11 +67,42 @@ export interface AdapterConfig {
   recvWindowMs?: number;
 }
 
-/** Pairs verified (2026-12) to carry 0% maker fees for regular users. */
+/**
+ * Pairs where 0% maker fee is structurally part of Binance's published
+ * promotion (FDUSD programme). These are a *priors list only* — the fee must
+ * still be confirmed per-account at startup via `verifyMakerFee()`.
+ *
+ * IMPORTANT CORRECTION: USDC spot pairs (BTCUSDC/ETHUSDC/SOLUSDC) are NOT on
+ * this list. An earlier revision assumed they were zero-maker by extending the
+ * FDUSD logic to USDC; that was never verified and is likely wrong — Binance
+ * Spot USDC pairs normally charge the standard spot maker rate (0.100%, or
+ * 0.075% with BNB). At 7.5-10 bps a round trip, a 1-2 bps spread capture is not
+ * merely reduced, its sign flips. Trading those pairs on an assumed zero fee is
+ * how an account gets quietly drained.
+ *
+ * The 500 USD depth guard cannot catch this: it measures liquidity, not cost.
+ */
 export const ZERO_MAKER_PAIRS = [
   "BTCFDUSD", "ETHFDUSD", "SOLFDUSD", "BNBFDUSD", "XRPFDUSD", "DOGEFDUSD",
-  "BTCUSDC", "ETHUSDC", "SOLUSDC", "BNBUSDC", "XRPUSDC",
 ];
+
+/** Pairs whose fee must be confirmed before arming — everything we might trade. */
+export const FEE_VERIFICATION_REQUIRED = [
+  ...ZERO_MAKER_PAIRS,
+  "BTCUSDC", "ETHUSDC", "SOLUSDC",
+];
+
+export interface MakerFeeCheck {
+  symbol: string;
+  /** Maker commission actually returned by the venue, in bps. */
+  makerBps: number;
+  /** True only when the venue confirms a zero (or negative) maker fee. */
+  zeroMakerConfirmed: boolean;
+  /** Source of truth for this number. */
+  source: "venue" | "prior" | "unverified";
+  ok: boolean;
+  reason?: string;
+}
 
 /**
  * Round a price DOWN/UP to the venue tick so the order stays on the passive side.
@@ -305,12 +336,113 @@ export class SpotMakerAdapter {
   }
 
   /**
-   * Round-trip cost for a maker strategy on this symbol, in bps.
-   * 0 on zero-maker pairs — which is the entire reason to trade them.
+   * Verify the ACTUAL maker commission for a symbol from the venue.
+   *
+   * This exists because a fee assumption is the single most dangerous number in
+   * an HFT system: at 7.5-10 bps a round trip, a 1-2 bps spread capture does not
+   * merely shrink, its SIGN flips. The depth guard cannot catch this — it
+   * measures liquidity, not cost.
+   *
+   * Signed endpoint: GET /sapi/v1/asset/tradeFee?symbol=X → [{ makerCommission,
+   * takerCommission }] as decimal fractions (0.001 = 10 bps).
+   *
+   * Fails CLOSED: anything other than a confirmed maker fee <= 0 returns ok:false
+   * with a reason, so the caller can refuse to arm live orders.
    */
-  async makerRoundTripBps(symbol: string): Promise<number> {
-    const f = await this.loadFilters(symbol);
-    void BPS;
-    return f.zeroMakerFee ? 0 : 20;
+  async verifyMakerFee(symbol: string): Promise<MakerFeeCheck> {
+    const prior = ZERO_MAKER_PAIRS.includes(symbol);
+
+    // Paper mode has no account to query. Report the prior explicitly as a PRIOR
+    // and refuse to certify it — a paper run must never look "fee verified".
+    if (this.cfg.paper) {
+      return {
+        symbol,
+        makerBps: prior ? 0 : 10,
+        zeroMakerConfirmed: false,
+        source: "prior",
+        ok: false,
+        reason:
+          "paper mode: no account to query. Confirm with GET /sapi/v1/asset/tradeFee " +
+          "before arming live orders — the 0% assumption is a prior, not a fact.",
+      };
+    }
+
+    const params: Record<string, string | number> = {
+      symbol,
+      recvWindow: this.cfg.recvWindowMs!,
+      timestamp: Date.now() + this.timeOffsetMs,
+    };
+    const qs = Object.keys(params)
+      .map((k) => `${k}=${encodeURIComponent(String(params[k]))}`)
+      .join("&");
+    const sig = createHmac("sha256", this.cfg.apiSecret!).update(qs).digest("hex");
+
+    let raw: any;
+    try {
+      const res = await fetch(`${this.host}/sapi/v1/asset/tradeFee?${qs}&signature=${sig}`, {
+        headers: { "X-MBX-APIKEY": this.cfg.apiKey! },
+      });
+      if (!res.ok) {
+        return {
+          symbol,
+          makerBps: prior ? 0 : 10,
+          zeroMakerConfirmed: false,
+          source: "unverified",
+          ok: false,
+          reason: `tradeFee query failed: HTTP ${res.status} — refusing to arm on an unverified fee`,
+        };
+      }
+      raw = await res.json();
+    } catch (e: any) {
+      return {
+        symbol,
+        makerBps: prior ? 0 : 10,
+        zeroMakerConfirmed: false,
+        source: "unverified",
+        ok: false,
+        reason: `tradeFee query error: ${e.message} — refusing to arm on an unverified fee`,
+      };
+    }
+
+    const entry = Array.isArray(raw) ? raw.find((r: any) => r.symbol === symbol) ?? raw[0] : null;
+    const makerFrac = Number(entry?.makerCommission);
+    if (!Number.isFinite(makerFrac)) {
+      return {
+        symbol,
+        makerBps: prior ? 0 : 10,
+        zeroMakerConfirmed: false,
+        source: "unverified",
+        ok: false,
+        reason: "tradeFee response had no numeric makerCommission — refusing to arm",
+      };
+    }
+
+    const makerBps = makerFrac * BPS;
+    const zeroMakerConfirmed = makerBps <= 0;
+    return {
+      symbol,
+      makerBps,
+      zeroMakerConfirmed,
+      source: "venue",
+      ok: zeroMakerConfirmed,
+      reason: zeroMakerConfirmed
+        ? undefined
+        : `venue confirms maker=${makerBps.toFixed(2)} bps on ${symbol}; a passive strategy cannot pay this — do not arm`,
+    };
+  }
+
+  /**
+   * Round-trip cost for a maker strategy on this symbol, in bps.
+   *
+   * Returns the VERIFIED venue fee when available. In paper mode there is no
+   * account, so it returns the conservative prior and sets `verified: false` —
+   * callers arming live orders must require `verified === true`.
+   */
+  async makerRoundTripBps(
+    symbol: string
+  ): Promise<{ bps: number; verified: boolean; detail: MakerFeeCheck }> {
+    const detail = await this.verifyMakerFee(symbol);
+    const perSide = detail.source === "venue" ? detail.makerBps : this.filters.get(symbol)?.zeroMakerFee ? 0 : 10;
+    return { bps: perSide * 2, verified: detail.source === "venue" && detail.ok, detail };
   }
 }

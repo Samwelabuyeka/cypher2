@@ -329,6 +329,112 @@ app.get("/api/hft/routing", async (_req, res) => {
   }
 });
 
+// ── Live paper mode (REAL Binance L2, no orders) ───────────────────────────
+//
+// This is the only honest test of the L2-microprice / A–S / VPIN / lead-lag
+// stack: Binance publishes no historical L2, so quoting must be measured against
+// a live book. Live order submission stays disabled regardless of keys.
+let paperFeed: any = null;
+let paperEngine: any = null;
+let paperError: string | null = null;
+
+async function ensurePaper(): Promise<{ feed: any; engine: any }> {
+  if (paperEngine && paperFeed) return { feed: paperFeed, engine: paperEngine };
+  const { LiveBookFeed } = await import("../../api/lib/hft/liveBookFeed");
+  const { PaperMarkoutEngine } = await import("../../api/lib/hft/paperEngine");
+  const { SpotMakerAdapter } = await import("../../api/lib/hft/spotMakerAdapter");
+
+  const feed = new LiveBookFeed({ staleMs: 250 });
+  const engine = new PaperMarkoutEngine(feed, { totalCapitalUsdc: 100 });
+
+  // Fee guard: paper mode cannot certify makerCommission, so live stays blocked.
+  const adapter = new SpotMakerAdapter();
+  const checks = [];
+  for (const s of ["SOLUSDC", "ETHUSDC", "BTCUSDC"]) checks.push(await adapter.verifyMakerFee(s));
+  engine.setFeeChecks(checks);
+
+  feed.start();
+  paperFeed = feed;
+  paperEngine = engine;
+  return { feed, engine };
+}
+
+app.get("/api/hft/paper", async (req, res) => {
+  try {
+    const { feed, engine } = await ensurePaper();
+    const wantStart = String(req.query.start ?? "") === "1";
+    if (wantStart && !engine.snapshot().running) {
+      // Wait (bounded) for the books to sync, then begin quoting.
+      const deadline = Date.now() + 15_000;
+      while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 500));
+        if (feed.symbols().every((s: string) => feed.isFresh(s))) break;
+      }
+      engine.start();
+    }
+    const snap = engine.snapshot();
+    res.json({
+      ok: true,
+      data: {
+        ...snap,
+        liveOrdersArmed: false,
+        venue: "binance-spot",
+        orderType: "LIMIT_MAKER",
+        note: paperError ?? "Paper mode quotes the REAL live book. No orders are ever submitted.",
+      },
+    });
+  } catch (e: any) {
+    paperError = e.message;
+    res.status(500).json({ ok: false, error: e.message });
+  }
+});
+
+app.get("/api/hft/book", async (_req, res) => {
+  try {
+    const { feed } = await ensurePaper();
+    const now = Date.now();
+    const stats = feed.stats(now);
+    res.json({
+      ok: true,
+      data: {
+        ...stats,
+        symbols: stats.symbols.map((s: any) => ({
+          ...s,
+          levels:
+            feed.book(s.symbol)?.engine.levels("bid", 5).map((l: any) => l.price) ?? [],
+        })),
+      },
+    });
+  } catch (e: any) {
+    res.status(500).json({ ok: false, error: e.message });
+  }
+});
+
+app.get("/api/hft/fees", async (_req, res) => {
+  try {
+    const { SpotMakerAdapter, FEE_VERIFICATION_REQUIRED, ZERO_MAKER_PAIRS } = await import(
+      "../../api/lib/hft/spotMakerAdapter"
+    );
+    const adapter = new SpotMakerAdapter();
+    const checks = [];
+    for (const s of ["SOLUSDC", "ETHUSDC", "BTCUSDC"]) checks.push(await adapter.verifyMakerFee(s));
+    res.json({
+      ok: true,
+      data: {
+        zeroMakerPairs: ZERO_MAKER_PAIRS,
+        requiresVerification: FEE_VERIFICATION_REQUIRED,
+        checks,
+        liveOrdersAllowed: checks.every((c) => c.ok),
+        verdict: checks.every((c) => c.ok)
+          ? "every symbol confirmed makerCommission <= 0"
+          : "UNVERIFIED — do not arm live keys on these symbols",
+      },
+    });
+  } catch (e: any) {
+    res.status(500).json({ ok: false, error: e.message });
+  }
+});
+
 // ── AI Trading ──────────────────────────────────────────────────────────────
 app.get("/api/ai/analyze", async (req: any, res) => {
   try {
