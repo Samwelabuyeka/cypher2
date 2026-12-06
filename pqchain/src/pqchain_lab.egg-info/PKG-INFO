@@ -1,0 +1,12 @@
+Metadata-Version: 2.4
+Name: pqchain-lab
+Version: 0.4.0
+Summary: Post-quantum blockchain distributed protocol research implementation
+Requires-Python: >=3.11
+Requires-Dist: cryptography>=44
+Requires-Dist: fastapi>=0.110
+Requires-Dist: uvicorn>=0.29
+Provides-Extra: test
+Requires-Dist: pytest>=8; extra == "test"
+Requires-Dist: hypothesis>=6; extra == "test"
+Requires-Dist: httpx>=0.27; extra == "test"

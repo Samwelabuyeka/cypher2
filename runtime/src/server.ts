@@ -15,6 +15,7 @@ import mpesaRouter from "./mpesa";
 import apiKeysRouter from "./apiKeys";
 import tradingConfigRouter from "./tradingConfig";
 import mt5BridgeRouter from "./mt5Bridge";
+import chainRouter from "./cypherChain";
 import { runAiCycle } from "./aiTrader";
 import { getRate } from "./rates";
 import { runAnalysisSnapshot } from "./snapshotService";
@@ -84,6 +85,11 @@ app.use("/api/mpesa", mpesaRouter);
 app.use("/api/keys", apiKeysRouter);
 app.use("/api/trading", tradingConfigRouter);
 app.use("/api/mt5", mt5BridgeRouter);
+
+// ── CypherChain (post-quantum testnet) ────────────────────────────────────
+// Proxies the local PQChain node. Every payload is stamped realValue:false —
+// this is a testnet whose own readiness report is 0/12 mainnet gates.
+app.use("/api/chain", chainRouter);
 
 // ── Unified Algorithm Snapshot (all 85 api/lib modules) ───────────────────
 app.get("/api/snapshot/:symbol", async (req, res) => {

@@ -13,3 +13,15 @@ mt5/installers/
 mt5/logs/
 mt5/tester/
 
+
+# PQChain (CypherChain testnet) — never commit keys, venv, or live chain data
+pqchain/.venv/
+pqchain/**/__pycache__/
+pqchain/**/*.pyc
+pqchain/*.egg-info/
+pqchain/.pytest_cache/
+pqchain/scripts/__pycache__/
+runtime/data/cypherchain/validators/
+runtime/data/cypherchain/treasury-private.pem
+runtime/data/cypherchain/node.sqlite3*
+pqchain/pqchain.sqlite3

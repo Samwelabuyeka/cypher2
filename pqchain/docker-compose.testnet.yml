@@ -1,0 +1,30 @@
+# Public TESTNET gateway only. TLS must terminate at a separately configured
+# reverse proxy/load balancer. This does not provide production consensus.
+services:
+  pqchain-node:
+    build: .
+    restart: unless-stopped
+    environment:
+      PQCHAIN_PUBLIC_API: "1"
+      PQCHAIN_API_TOKEN: ${PQCHAIN_API_TOKEN:?Set a random token of at least 32 characters}
+      PQCHAIN_DB: /var/lib/pqchain/node.sqlite3
+      PQCHAIN_ID: ${PQCHAIN_ID:-pqchain-public-testnet-1}
+      PQCHAIN_RATE_PER_MINUTE: "60"
+      PQCHAIN_MAX_BODY_BYTES: "131072"
+    volumes:
+      - pqchain-data:/var/lib/pqchain
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health',timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+volumes:
+  pqchain-data:

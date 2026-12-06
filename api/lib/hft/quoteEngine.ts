@@ -75,6 +75,18 @@ export interface QuoteEngineConfig {
    * posted and cancelled milliseconds later — it never survives venue latency.
    */
   armWindowMs: number;
+  /**
+   * MAXIMUM distance (in ticks) a quote may sit behind the touch.
+   *
+   * MEASURED FAILURE THIS FIXES: BTCUSDC quotes at a ONE-TICK spread = 0.0023 bps.
+   * The A–S half-spread is 0.599 bps — 264x the whole book spread — so the bid was
+   * placed 298 ticks below bestBid. Such an order can only fill when the market
+   * crashes through it, i.e. it is guaranteed adverse selection. Clamping to the
+   * touch is not the model being wrong; it is the model being asked to operate in
+   * a regime (sub-tick edge) where no maker quote can earn. With the clamp the
+   * engine either quotes AT the touch inside the real spread, or refuses.
+   */
+  maxTicksFromTouch: number;
 }
 
 export const DEFAULT_QUOTE_CONFIG: QuoteEngineConfig = {
@@ -94,6 +106,7 @@ export const DEFAULT_QUOTE_CONFIG: QuoteEngineConfig = {
   invSkewGain: 0.35,
   maxInventoryShiftBps: 6,
   armWindowMs: 1500,
+  maxTicksFromTouch: 2,
 };
 
 export interface BookLevel {
@@ -458,6 +471,10 @@ export type QuoteDecision =
       fairValue: FairValue;
       vpin: number;
       queueAheadUsd: number;
+      /** True when the model's price was moved to the touch clamp. */
+      clampedToTouch?: boolean;
+      /** The model's unclamped price, for diagnosis. */
+      modelPrice?: number;
     };
 
 /**
@@ -520,12 +537,40 @@ export function decideQuote(args: {
       : as.reservation * (1 + effectiveHalf / BPS);
 
   // Snap to the venue tick, always away from the spread (post-only safety).
-  const price =
+  let price =
     args.tickSize > 0
       ? side === "bid"
         ? Math.floor(rawPrice / args.tickSize) * args.tickSize
         : Math.ceil(rawPrice / args.tickSize) * args.tickSize
       : rawPrice;
+
+  // 4b. TOUCH CLAMP — the measured bug this prevents.
+  //
+  // On a one-tick-spread book (BTCUSDC: 0.0023 bps) the model's 0.599 bps
+  // half-spread puts the order ~298 ticks from the touch. It can then only fill
+  // when price crashes through it, so the fill population is 100% adverse
+  // selection (measured: 3.3% win rate at +100 ms). A quote that far from the
+  // touch is not a market-making quote, it is a resting stop.
+  //
+  // Clamp to at most `maxTicksFromTouch` behind the best price. Inside the spread
+  // we keep the model's price; beyond it we move to the touch and say so.
+  let clampedToTouch = false;
+  if (args.tickSize > 0 && cfg.maxTicksFromTouch >= 0) {
+    const bestBid = args.book.bids[0]?.price ?? 0;
+    const bestAsk = args.book.asks[0]?.price ?? 0;
+    const maxDist = cfg.maxTicksFromTouch * args.tickSize;
+    if (side === "bid" && bestBid > 0 && price < bestBid - maxDist) {
+      // Never at or through the ask — that would be a taker order.
+      price = Math.min(bestBid - maxDist, bestAsk - args.tickSize);
+      clampedToTouch = true;
+    } else if (side === "ask" && bestAsk > 0 && price > bestAsk + maxDist) {
+      price = Math.max(bestAsk + maxDist, bestBid + args.tickSize);
+      clampedToTouch = true;
+    }
+    if (args.tickSize > 0) price = side === "bid"
+      ? Math.floor(price / args.tickSize) * args.tickSize
+      : Math.ceil(price / args.tickSize) * args.tickSize;
+  }
 
   const q = estimateQueue(args.book, side, price, cfg);
 
@@ -538,5 +583,7 @@ export function decideQuote(args: {
     fairValue: fair,
     vpin: args.vpin,
     queueAheadUsd: q.aheadUsd,
+    clampedToTouch,
+    modelPrice: Number(rawPrice.toFixed(8)),
   };
 }
