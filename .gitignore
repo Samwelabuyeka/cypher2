@@ -25,3 +25,10 @@ runtime/data/cypherchain/validators/
 runtime/data/cypherchain/treasury-private.pem
 runtime/data/cypherchain/node.sqlite3*
 pqchain/pqchain.sqlite3
+
+# Separate public repo (own git history) — never tracked by the main repo
+cyphercoin-public/
+contracts/node_modules/
+contracts/deployments/
+.npmcache/
+cyphercoin-public/

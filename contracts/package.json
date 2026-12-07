@@ -1,0 +1,14 @@
+{
+  "name": "cyphercoin-contracts",
+  "version": "1.0.0",
+  "private": true,
+  "type": "commonjs",
+  "scripts": {
+    "compile": "node scripts/compile.js",
+    "test": "node scripts/test-local.js"
+  },
+  "dependencies": {
+    "ethers": "^6.17.0",
+    "solc": "^0.8.39"
+  }
+}
