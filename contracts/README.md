@@ -87,7 +87,26 @@ node scripts/deploy.js
 
 Supported testnets: Ethereum Sepolia (11155111), Base Sepolia (84532),
 BSC Testnet (97), Arbitrum Sepolia (421614), Optimism Sepolia (11155420),
-Polygon Amoy (80002).
+Polygon Amoy (80002), Ephemery (39438166).
+
+## Re-verify a deployment independently
+
+```bash
+npm run verify-live                        # every record in deployments/
+node scripts/verify-live.js deployments/ephemery.json
+```
+
+A file in `deployments/` is a *claim* written by our own deploy script, so
+reading it back proves nothing. `verify-live.js` ignores every recorded field
+except `network`, `contract` and `txHash`, re-fetches them from the live chain,
+and reports what is actually there: does the deploy tx exist, is there code at
+the address, and does on-chain supply/symbol/name match the record. Anything
+that disagrees is reported `FAILED` and the process exits non-zero, so a stale
+or fabricated record cannot survive. Records on chains that reset (Ephemery)
+report `RESET` rather than `FAILED`, because disappearance there is expected
+behaviour, not a lie.
+
+Never trust a deployment record you have not run this against.
 
 ## Verify on an explorer
 
