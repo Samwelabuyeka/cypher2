@@ -26,6 +26,11 @@ const TESTNETS = {
   421614: "arbitrum-sepolia",
   11155420: "optimism-sepolia",
   80002: "polygon-amoy",
+  // Ephemery: a public Ethereum testnet that resets weekly. Its genesis dev
+  // accounts are publicly documented, which makes unattended deployment
+  // possible. Everything on it is wiped on reset — it is a test target, not
+  // a home for anything of value.
+  39438166: "ephemery",
 };
 
 async function main() {
@@ -139,6 +144,7 @@ function explorerFor(chainId, addr) {
     421614: "https://sepolia.arbiscan.io",
     11155420: "https://sepolia-optimism.etherscan.io",
     80002: "https://amoy.polygonscan.com",
+    39438166: "https://explorer.ephemery.dev",
   }[chainId];
   return base ? `${base}/address/${addr}` : null;
 }
