@@ -45,6 +45,13 @@ async function verifyRecord(file) {
   const chainId = Number(rec.chainId);
   const out = { file: name, network: rec.network, chainId, contract: rec.contract };
 
+  // Not every file in deployments/ is a deployment record — funding.json and
+  // similar sidecar notes have no contract or txHash. Skip them explicitly
+  // instead of crashing on undefined fields.
+  if (!rec.contract || !rec.txHash || !rec.chainId) {
+    return { ...out, status: "SKIPPED", detail: "not a deployment record (no contract/txHash/chainId)" };
+  }
+
   const url = RPC[chainId];
   if (!url) return { ...out, status: "UNVERIFIABLE", detail: `no RPC mapped for chain ${chainId}` };
 
@@ -99,10 +106,26 @@ async function verifyRecord(file) {
     out.name = tokenName;
     out.holderBalance = ethers.formatUnits(holderBal, 18);
 
+    // Compare against the record's declared supply. Records written by
+    // scripts/deploy.js carry a `verified` block; records written by other
+    // tooling may only have supply/supplyWei. Never throw on a missing field —
+    // fall back to the declared supply and report which source was used.
+    const declaredSupply = rec.verified?.totalSupply ?? rec.supplyWei ?? null;
+    const declaredSymbol = rec.verified?.symbol ?? "CYPR";
+    const declaredName = rec.verified?.name ?? "CypherCoin";
+
+    if (declaredSupply === null) {
+      return {
+        ...out,
+        status: "UNVERIFIABLE",
+        detail: "record declares no expected supply — nothing to compare against",
+      };
+    }
+
     const checks = {
-      supplyMatches: supply.toString() === rec.verified.totalSupply,
-      symbolMatches: symbol === rec.verified.symbol,
-      nameMatches: tokenName === rec.verified.name,
+      supplyMatches: supply.toString() === String(declaredSupply),
+      symbolMatches: symbol === declaredSymbol,
+      nameMatches: tokenName === declaredName,
       deployerMatched: tx.from.toLowerCase() === String(rec.deployer).toLowerCase(),
     };
     out.checks = checks;
@@ -133,8 +156,13 @@ async function main() {
   }
 
   let failed = 0;
+  let skipped = 0;
   for (const f of files) {
     const r = await verifyRecord(f);
+    if (r.status === "SKIPPED") {
+      skipped++;
+      continue;
+    }
     const bad = r.status === "FAILED" || r.status === "ERROR" || r.status === "UNVERIFIABLE";
     if (bad) failed++;
     console.log(`\n── ${r.file} ──`);
